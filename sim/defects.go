@@ -14,8 +14,6 @@ type Defect struct {
 	Name    string
 	Removed string
 	Apply   func(*Options)
-	// Seed is where a search finds it quickly today. It is only a hint.
-	Seed uint64
 	// Invisible: clients alone rarely or never notice, only the invariants do.
 	Invisible bool
 }
@@ -23,19 +21,19 @@ type Defect struct {
 // Defects lists every planted bug.
 var Defects = []Defect{
 	{"commit-any-term", "commit only entries of the current term by counting (Figure 8)",
-		func(o *Options) { o.Raft = raft.Faults{CommitAnyTerm: true} }, 100, true},
+		func(o *Options) { o.Raft = raft.Faults{CommitAnyTerm: true} }, true},
 	{"vote-twice", "one vote per term",
-		func(o *Options) { o.Raft = raft.Faults{VoteTwice: true} }, 0, true},
+		func(o *Options) { o.Raft = raft.Faults{VoteTwice: true} }, true},
 	{"vote-stale-log", "vote only for candidates with an up-to-date log",
-		func(o *Options) { o.Raft = raft.Faults{VoteForStaleLog: true} }, 0, false},
+		func(o *Options) { o.Raft = raft.Faults{VoteForStaleLog: true} }, false},
 	{"read-no-quorum", "confirm leadership before answering a read",
-		func(o *Options) { o.Raft = raft.Faults{ReadWithoutQuorum: true} }, 340, false},
+		func(o *Options) { o.Raft = raft.Faults{ReadWithoutQuorum: true} }, false},
 	{"local-reads", "read only through the leader",
-		func(o *Options) { o.Replica = replica.Faults{StaleReads: true} }, 0, false},
+		func(o *Options) { o.Replica = replica.Faults{StaleReads: true} }, false},
 	{"no-dedup", "apply each client command once",
-		func(o *Options) { o.Replica = replica.Faults{NoDedup: true} }, 0, false},
+		func(o *Options) { o.Replica = replica.Faults{NoDedup: true} }, false},
 	{"no-fsync", "fsync the log before answering",
-		func(o *Options) { o.SkipFsync = true }, 0, false},
+		func(o *Options) { o.SkipFsync = true }, false},
 }
 
 // RunMany runs n consecutive seeds on several goroutines and hands the reports

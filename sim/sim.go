@@ -128,6 +128,10 @@ type params struct {
 	pace          int64   // divides the time between faults and their length
 	assassin      float64 // chance to kill a leader right when it makes progress
 	isolate       bool    // mostly cut off the current leader
+	patience      int64   // how long clients wait for one answer, at most
+	tries         int     // attempts before a client gives an operation up
+	think         int64   // longest pause between a client's operations
+	reads         float64 // chance that an operation is a read
 	servers       int
 	founders      int
 	clients, keys int
@@ -156,6 +160,10 @@ type world struct {
 
 const tick = 10 * ms
 
+// checkSteps bounds the history check per key. The memo table keeps an entry
+// per step, so this also bounds memory, to some tens of megabytes.
+const checkSteps = 200_000
+
 // Run executes one simulation.
 func Run(opt Options) Report {
 	if opt.FaultTime == 0 {
@@ -178,7 +186,7 @@ func Run(opt Options) Report {
 	r.Stats = w.stats
 	if r.Err == nil {
 		var part []linear.KVOperation
-		r.Verdict, part = linear.CheckKV(w.history, 2_000_000)
+		r.Verdict, part = linear.CheckKV(w.history, checkSteps)
 		if r.Verdict == linear.Violation {
 			r.Err = fmt.Errorf("history of key %q is not linearizable (%d operations)",
 				part[0].Input.Key, len(part))
@@ -223,6 +231,7 @@ func (w *world) setup() {
 	w.p = params{
 		loss: []float64{0, 0.01, 0.05, 0.2}[r.IntN(4)], dup: []float64{0, 0.02, 0.1}[r.IntN(3)],
 		delay: w.between(200, 3000), jitter: w.between(100, 8000), spike: []float64{0, 0.01, 0.05}[r.IntN(3)],
+		patience: 400 * ms, tries: 12, think: 60 * ms, reads: 0.375,
 		pace:    int64(pick(1, 1, 3, 8)),
 		servers: 5, founders: []int{3, 3, 5}[r.IntN(3)], clients: 3 + r.IntN(4), keys: 2 + r.IntN(4),
 	}
@@ -230,7 +239,7 @@ func (w *world) setup() {
 		Raft: raft.Config{
 			ElectionTicks: 10, HeartbeatTicks: 1 + r.IntN(3), SnapshotTicks: 15,
 			MaxBatchBytes: int(pick(1, 200, 1<<20)), MaxInflight: pick(1, 4, 256),
-			MaxUncommitted: pick(8, 1024), TrailingEntries: pick(1, 5, 50), Faults: w.opt.Raft,
+			MaxUncommitted: pick(8, 1024), MaxUncommittedBytes: int(pick(100, 1<<20)), TrailingEntries: pick(1, 5, 50), Faults: w.opt.Raft,
 		},
 		SnapshotEvery: pick(5, 20, 60, 1000),
 		MaxSessions:   int(pick(4, 8, 1000, 1000)),
@@ -250,7 +259,8 @@ func (w *world) setup() {
 	if profile == 1 {
 		// Lonely leader: leaders keep losing their peers but not their clients,
 		// which is when a deposed leader could serve stale reads.
-		w.p.isolate, w.p.assassin, w.p.loss, w.p.clients = true, 0, 0, 6
+		w.p.isolate, w.p.assassin, w.p.loss, w.p.clients, w.p.keys = true, 0, 0, 6, 2
+		w.p.patience, w.p.tries, w.p.think, w.p.reads = 100*ms, 60, 40*ms, 0.7
 	}
 	if profile == 1 || r.IntN(3) == 0 { // badly disagreeing clocks
 		slow, fast = 170, 60
@@ -696,7 +706,11 @@ func (c *client) next() {
 		return
 	}
 	k := w.rng.IntN(w.p.keys)
-	c.in = linear.KVInput{Kind: linear.Kind([]int{0, 0, 0, 1, 1, 2, 3, 3}[w.rng.IntN(8)]), Key: fmt.Sprintf("k%d", k)}
+	c.in = linear.KVInput{Kind: []linear.Kind{linear.Put, linear.Put, linear.Delete, linear.CAS, linear.CAS}[w.rng.IntN(5)],
+		Key: fmt.Sprintf("k%d", k)}
+	if w.chance(w.p.reads) {
+		c.in.Kind = linear.Get
+	}
 	if c.in.Kind == linear.Put || c.in.Kind == linear.CAS {
 		c.in.Value = fmt.Sprintf("c%d.%d", c.id, c.opNo)
 	}
@@ -719,7 +733,7 @@ func (c *client) attempt() {
 	if c.try > 1 {
 		w.stats.Retries++
 	}
-	if c.try > 12 && !w.healed {
+	if c.try > w.p.tries && !w.healed {
 		c.abandon()
 		c.next()
 		return
@@ -748,7 +762,7 @@ func (c *client) attempt() {
 			})
 		}
 	})
-	w.after(w.between(150*ms, 400*ms), func() {
+	w.after(w.between(w.p.patience*3/8, w.p.patience), func() {
 		if c.opNo == op && c.try == try {
 			c.hint = 0
 			c.attempt()
@@ -772,7 +786,7 @@ func (c *client) request() func(*replica.Replica, uint64) {
 
 func (c *client) finish(res kv.Result) {
 	w := c.w
-	defer w.after(w.between(ms, 60*ms), c.next)
+	defer w.after(w.between(ms, w.p.think), c.next)
 	if c.session == 0 {
 		c.session, c.seq = res.Session, 0
 		c.opNo++ // ignore answers to duplicate registrations

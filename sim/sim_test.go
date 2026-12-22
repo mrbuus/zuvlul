@@ -74,7 +74,7 @@ func TestDefectsAreCaught(t *testing.T) {
 				}
 			}
 			t.Run(d.Name+"/"+judge, func(t *testing.T) {
-				opt := Options{Seed: d.Seed, ClientOnly: clientOnly}
+				opt := Options{ClientOnly: clientOnly}
 				d.Apply(&opt)
 				var found *Report
 				tried := 0
