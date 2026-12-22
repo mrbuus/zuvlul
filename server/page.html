@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zuvlul: live cluster</title>
+<style>
+:root {
+  --bg: #e9eef3; --panel: #fbfcfd; --ink: #14202c; --dim: #586675; --line: #c9d3dc;
+  --lead: #0b63b5; --lead-ink: #ffffff; --warn: #b3400f; --wait: #8a6100;
+  --t0: #cfe0f3; --t1: #f3dfb9; --t2: #cde8d5; --t3: #ecd0dd; --t4: #d9d4f0; --t5: #cfe7ea;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #10171e; --panel: #18222c; --ink: #e6edf3; --dim: #9aa9b7; --line: #31404e;
+    --lead: #5eaaf0; --lead-ink: #0b1620; --warn: #ff9466; --wait: #e6bb56;
+    --t0: #23405e; --t1: #574419; --t2: #22492f; --t3: #57304a; --t4: #3d376a; --t5: #1f4a50;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 24px 20px 48px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 18px; }
+h1 { font-size: 24px; margin: 0; letter-spacing: -.01em; }
+h2 { font-size: 15px; margin: 0 0 10px; }
+.dim { color: var(--dim); }
+.top { display: grid; grid-template-columns: minmax(300px, 5fr) minmax(280px, 6fr); gap: 16px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 16px; min-width: 0; }
+svg { display: block; width: 100%; max-height: 400px; }
+svg text { fill: var(--ink); font: 600 15px system-ui, sans-serif; text-anchor: middle; }
+svg .small { font-size: 11.5px; font-weight: 400; fill: var(--dim); }
+svg .term { font-size: 40px; font-variant-numeric: tabular-nums; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+button { font: inherit; padding: 6px 12px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
+button.main { background: var(--lead); border-color: var(--lead); color: var(--lead-ink); font-weight: 600; }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible { outline: 3px solid var(--lead); outline-offset: 2px; }
+#note { min-height: 1.5em; margin: 10px 0 0; }
+ol { list-style: none; margin: 0; padding: 0; max-height: 390px; overflow-y: auto; }
+li { display: grid; grid-template-columns: 7.2em 1fr; gap: 10px; padding: 4px 0; border-top: 1px solid var(--line); }
+li:first-child { border-top: 0; }
+time, .num { font-variant-numeric: tabular-nums; }
+.logs { margin-top: 16px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: separate; border-spacing: 3px; font-size: 12.5px; }
+th { text-align: left; font-weight: 600; padding-right: 12px; white-space: nowrap; }
+thead th { font-weight: 400; color: var(--dim); padding: 0; text-align: center; font-variant-numeric: tabular-nums; }
+td { width: 74px; min-width: 74px; height: 42px; padding: 3px 5px; border-radius: 3px; vertical-align: top; line-height: 1.25; overflow-wrap: anywhere; }
+td.open { opacity: .75; outline: 1.5px dashed var(--dim); outline-offset: -2px; }
+td.none { background: transparent; }
+td b { display: block; font-size: 11px; }
+.t0 { background: var(--t0); } .t1 { background: var(--t1); } .t2 { background: var(--t2); }
+.t3 { background: var(--t3); } .t4 { background: var(--t4); } .t5 { background: var(--t5); }
+@media (max-width: 760px) { .top { grid-template-columns: 1fr; } main { padding: 16px 12px 32px; } }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>zuvlul</h1>
+  <span class="dim">a council of servers that agree on one log. Seen from server <span id="self" class="num">?</span>.</span>
+</header>
+<div class="top">
+  <section aria-label="Servers">
+    <svg id="ring" viewBox="0 0 440 400" role="img" aria-label="Servers and their roles"></svg>
+    <div class="actions" id="actions" hidden>
+      <button class="main" id="cut">Cut off the leader</button>
+      <button id="heal">Reconnect everyone</button>
+      <button id="write">Write a value</button>
+    </div>
+    <p id="note" class="dim" role="status"></p>
+  </section>
+  <section>
+    <h2>What the servers noticed</h2>
+    <ol id="events"></ol>
+  </section>
+</div>
+<section class="logs">
+  <h2>The end of each log</h2>
+  <p class="dim">Colour is the term an entry was written in. A dashed entry is not known to be committed on that server and may still disappear.</p>
+  <div class="scroll"><table id="logs"></table></div>
+</section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+let view = null, at = 0, failed = false;
+
+function el(tag, attrs, text) {
+  const e = document.createElement(tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function svg(tag, attrs, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// A cut-off leader keeps the role until it notices, so the newest term wins.
+function leaderOf(v) {
+  let best = null;
+  for (const n of v.nodes) {
+    const s = n.status;
+    if (s && s.role === "leader" && (!best || s.term > best.term)) best = s;
+  }
+  return best;
+}
+
+function drawRing() {
+  const box = $("ring");
+  if (!view) return;
+  const nodes = view.nodes, lead = leaderOf(view), out = [];
+  const cx = 220, cy = 212, R = nodes.length > 1 ? 130 : 0, r = 34;
+  const pos = new Map(nodes.map((n, i) => {
+    const a = -Math.PI / 2 + i * 2 * Math.PI / nodes.length;
+    return [n.id, [cx + R * Math.cos(a), cy + R * Math.sin(a)]];
+  }));
+  const term = Math.max(0, ...nodes.map(n => n.status ? n.status.term : 0));
+  for (const n of nodes) {
+    const s = n.status, [x, y] = pos.get(n.id);
+    if (lead && lead.id !== n.id) {
+      const [lx, ly] = pos.get(lead.id);
+      const ok = s && s.leader === lead.id && s.term === lead.term && !s.isolated && !lead.isolated;
+      out.push(svg("line", {x1: lx, y1: ly, x2: x, y2: y, stroke: ok ? "var(--lead)" : "var(--line)",
+        "stroke-width": ok ? 3 : 1.5, "stroke-dasharray": ok ? "" : "4 6"}));
+    }
+  }
+  if (nodes.length > 1) {
+    out.push(svg("circle", {cx, cy, r: 46, fill: "var(--panel)"}));
+    out.push(svg("text", {x: cx, y: cy + 10, class: "term"}, term));
+    out.push(svg("text", {x: cx, y: cy + 28, class: "small"}, lead ? "term" : "term, no leader"));
+  }
+  const age = (performance.now() - at);
+  for (const n of nodes) {
+    const s = n.status, [x, y] = pos.get(n.id), leads = s && s.role === "leader";
+    const stale = leads && lead && s.id !== lead.id;
+    out.push(svg("circle", {cx: x, cy: y, r, fill: leads && !stale ? "var(--lead)" : "var(--bg)",
+      stroke: !s || s.isolated ? "var(--warn)" : "var(--line)", "stroke-width": 2,
+      "stroke-dasharray": !s || s.isolated ? "5 5" : ""}));
+    if (s && !leads) {
+      // How much of the election timeout has passed without a leader.
+      const f = Math.min(1, (s.elapsed_ticks + age / s.tick_ms) / s.timeout_ticks);
+      const c = 2 * Math.PI * (r + 6);
+      out.push(svg("circle", {cx: x, cy: y, r: r + 6, fill: "none", "stroke-width": 5,
+        stroke: s.role === "follower" ? "var(--dim)" : "var(--wait)",
+        "stroke-dasharray": (f * c) + " " + c, transform: `rotate(-90 ${x} ${y})`}));
+    }
+    const label = svg("text", {x, y: y + 6}, n.id);
+    if (leads && !stale) label.style.fill = "var(--lead-ink)";
+    out.push(label);
+    const labelY = y < cy - 20 ? y - r - 27 : y + r + 24; // outside the ring
+    const state = !s ? "not reachable" : (stale ? "old leader" : s.role) + (s.isolated ? ", cut off" : "");
+    out.push(svg("text", {x, y: labelY, class: "small"}, state));
+    if (s && s.vote && s.term === term) {
+      out.push(svg("text", {x, y: labelY + 15, class: "small"}, s.vote === s.id ? "voted for itself" : "voted for " + s.vote));
+    }
+  }
+  box.replaceChildren(...out);
+}
+
+function drawLogs() {
+  const rows = view.nodes.filter(n => n.status);
+  const hi = Math.max(0, ...rows.map(n => n.status.last)), lo = Math.max(1, hi - 13);
+  const head = el("tr");
+  head.append(el("th"));
+  for (let i = lo; i <= hi; i++) head.append(el("th", {scope: "col"}, i));
+  const thead = el("thead");
+  thead.append(head);
+  const body = el("tbody");
+  for (const n of view.nodes) {
+    const tr = el("tr"), s = n.status;
+    tr.append(el("th", {scope: "row"}, "server " + n.id));
+    if (!s) tr.append(el("td", {class: "none dim", colspan: 3}, "not reachable"));
+    const have = new Map(((s && s.entries) || []).map(e => [e.index, e]));
+    for (let i = lo; s && i <= hi; i++) {
+      const e = have.get(i);
+      if (!e) {
+        tr.append(el("td", {class: "none dim"}, i <= s.snapshot ? "in snapshot" : ""));
+        continue;
+      }
+      const td = el("td", {class: "t" + e.term % 6 + (i > s.commit ? " open" : "")});
+      td.append(el("b", {}, "term " + e.term), e.text);
+      tr.append(td);
+    }
+    body.append(tr);
+  }
+  $("logs").replaceChildren(thead, body);
+}
+
+function drawEvents() {
+  const all = [];
+  for (const n of view.nodes) ((n.status && n.status.events) || []).forEach((e, i) => all.push([n.id, e, i]));
+  all.sort((a, b) => b[1].time_ms - a[1].time_ms || b[2] - a[2]);
+  const items = all.slice(0, 40).map(([id, e]) => {
+    const d = new Date(e.time_ms), li = el("li");
+    li.append(el("time", {class: "dim"}, d.toLocaleTimeString([], {hour12: false}) + "." + String(d.getMilliseconds()).padStart(3, "0")));
+    const t = " in term " + e.term;
+    li.append(el("span", {}, `Server ${id} ` + (
+      e.role === "leader" ? "became leader" + t :
+      e.role === "candidate" ? "asks for votes" + t :
+      e.role === "pre-candidate" ? "lost its leader and asks if an election would succeed" :
+      e.leader ? `follows server ${e.leader}` + t : "waits without a leader" + t)));
+    return li;
+  });
+  $("events").replaceChildren(...items);
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/v1/cluster", {signal: AbortSignal.timeout(2000)});
+    if (!r.ok) throw new Error();
+    view = await r.json();
+    at = performance.now();
+    if (failed) { failed = false; note(""); }
+    $("self").textContent = view.self;
+    const me = view.nodes.find(n => n.id === view.self);
+    $("actions").hidden = !(me && me.status.demo);
+    const lead = leaderOf(view);
+    $("cut").disabled = !lead || lead.isolated;
+    $("heal").disabled = !view.nodes.some(n => n.status && n.status.isolated);
+    drawLogs();
+    drawEvents();
+  } catch {
+    failed = true;
+    note("This server does not answer. Open the page on another server of the cluster.");
+  }
+  setTimeout(poll, 250);
+}
+
+function note(s) { $("note").textContent = s; }
+
+async function post(path) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  if (!r.ok) throw new Error((await r.json()).message);
+}
+
+$("cut").onclick = async () => {
+  const l = leaderOf(view);
+  if (!l) return;
+  try {
+    await post(`/v1/demo/isolate?id=${l.id}&on=true`);
+    note(`Server ${l.id} hears nobody now. The others should elect a new leader.`);
+  } catch (e) { note("Could not cut it off: " + e.message); }
+};
+$("heal").onclick = async () => {
+  try {
+    await Promise.all(view.nodes.filter(n => n.status && n.status.isolated)
+      .map(n => post(`/v1/demo/isolate?id=${n.id}&on=false`)));
+    note("All servers can talk again.");
+  } catch (e) { note("Could not reconnect: " + e.message); }
+};
+$("write").onclick = async () => {
+  const t0 = performance.now();
+  $("write").disabled = true;
+  try {
+    await post("/v1/demo/write");
+    note(`Committed after ${Math.round(performance.now() - t0)} ms, including finding the leader.`);
+  } catch (e) { note("The write was not confirmed: " + e.message); }
+  $("write").disabled = false;
+};
+
+(function frame() { drawRing(); requestAnimationFrame(frame); })();
+poll();
+</script>
+</body>
+</html>
