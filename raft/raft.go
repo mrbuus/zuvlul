@@ -64,6 +64,7 @@ type Node struct {
 	readSeq       uint64
 	reads         []pendingRead
 	heartbeatDue  bool
+	uncommitted   int // bytes appended by this leader and not yet committed
 
 	hardDirty   bool
 	installSnap bool
@@ -231,6 +232,7 @@ func (n *Node) countVotes() bool {
 func (n *Node) becomeLeader() {
 	n.role, n.leader, n.votes = Leader, n.id, nil
 	n.heartbeatTick, n.quorumTick, n.readSeq, n.reads = 0, 0, 0, nil
+	n.uncommitted = 0
 	n.peers = map[uint64]*progress{}
 	n.syncPeers()
 	n.appendLocal(EntryNoop, nil)
@@ -261,7 +263,8 @@ func (n *Node) Propose(data []byte) (index, term uint64, err error) {
 	if n.role != Leader {
 		return 0, 0, ErrNotLeader
 	}
-	if n.log.last()-n.log.committed >= n.cfg.MaxUncommitted {
+	if n.log.last()-n.log.committed >= n.cfg.MaxUncommitted ||
+		(n.uncommitted > 0 && n.uncommitted+len(data) > n.cfg.MaxUncommittedBytes) {
 		return 0, 0, ErrBusy
 	}
 	return n.appendLocal(EntryNormal, data), n.term, nil
@@ -306,6 +309,7 @@ func (n *Node) committedInTerm() bool { return n.log.matches(n.log.committed, n.
 func (n *Node) appendLocal(t EntryType, data []byte) uint64 {
 	e := Entry{Index: n.log.last() + 1, Term: n.term, Type: t, Data: data}
 	n.log.append(e)
+	n.uncommitted += len(data)
 	if err := n.noteConfig(e); err != nil {
 		panic(err) // we encoded it ourselves
 	}
@@ -380,6 +384,11 @@ func (n *Node) maybeCommit() {
 	// ones commit indirectly through them (paper 5.4.2).
 	if i <= n.log.committed || (!n.log.matches(i, n.term) && !n.cfg.Faults.CommitAnyTerm) {
 		return
+	}
+	for _, e := range n.log.slice(n.log.committed+1, i) {
+		if e.Term == n.term {
+			n.uncommitted -= len(e.Data)
+		}
 	}
 	n.log.commitTo(i)
 	if !n.isMember() && n.configs[len(n.configs)-1].index <= n.log.committed {

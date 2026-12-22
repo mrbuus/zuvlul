@@ -406,6 +406,70 @@ func TestBackpressure(t *testing.T) {
 	propose(t, l, "x")
 }
 
+func TestBackpressureCountsBytes(t *testing.T) {
+	c := newCluster(t, Config{MaxUncommittedBytes: 10}, 1, 2, 3)
+	l := c.elect(1)
+	for range 3 {
+		propose(t, l, "larger than the whole limit") // alone it must pass
+		if _, _, err := l.Propose([]byte("x")); !errors.Is(err, ErrBusy) {
+			t.Fatalf("got %v", err)
+		}
+		c.run()
+	}
+	propose(t, l, "12345")
+	propose(t, l, "12345")
+	c.run()
+	if l.uncommitted != 0 {
+		t.Errorf("%d bytes counted as uncommitted with an idle log", l.uncommitted)
+	}
+}
+
+// TestHigherTermServerIsNotStuck: a server that comes back with a higher term
+// refuses the leader's messages, yet its log is too old to win. The refusal
+// must carry the term, so that the cluster moves past it.
+func TestHigherTermServerIsNotStuck(t *testing.T) {
+	c := newCluster(t, Config{}, 1, 2, 3)
+	l := c.elect(1)
+	c.drop = isolate(3)
+	propose(t, l, "a")
+	c.run()
+	c.nodes[3].becomeFollower(9, None)
+	c.drop = nil
+	c.tick(80)
+	if got := c.data(3); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("server 3 applied %v", got)
+	}
+	leaders := 0
+	for _, n := range c.nodes {
+		if n.role == Leader {
+			leaders++
+		}
+		if n.term < 9 {
+			t.Errorf("server %d is still in term %d", n.id, n.term)
+		}
+	}
+	if leaders != 1 || c.nodes[3].role == Leader {
+		t.Errorf("%d leaders, server 3 is %v", leaders, c.nodes[3].role)
+	}
+}
+
+// TestLowerTermServerCanWin: the only server with the newest log has a lower
+// term than the voters. Being refused must bring its term up, not block it.
+func TestLowerTermServerCanWin(t *testing.T) {
+	c := newCluster(t, Config{}, 1, 2, 3)
+	l := c.elect(1)
+	c.drop = isolate(3)
+	propose(t, l, "a")
+	c.run()
+	c.drop = isolate(2) // servers 1 and 3 remain, and 3 is far ahead in terms
+	c.nodes[3].becomeFollower(9, None)
+	l.becomeFollower(l.term, None)
+	c.tick(120)
+	if l.role != Leader || l.term < 10 {
+		t.Errorf("server 1 is %v in term %d", l.role, l.term)
+	}
+}
+
 func TestDuplicateAndReorderedAppends(t *testing.T) {
 	c := newCluster(t, Config{}, 1, 2, 3)
 	l := c.elect(1)

@@ -182,8 +182,11 @@ type Config struct {
 	MaxBatchBytes int
 	// MaxInflight bounds entries sent to one follower but not acknowledged.
 	MaxInflight uint64
-	// MaxUncommitted bounds the leader's uncommitted tail.
-	MaxUncommitted uint64
+	// MaxUncommitted and MaxUncommittedBytes bound the leader's uncommitted
+	// tail, which would otherwise grow without end while a majority is away.
+	// One entry is always admitted, whatever its size.
+	MaxUncommitted      uint64
+	MaxUncommittedBytes int
 	// TrailingEntries are kept in memory after compaction so that a slightly
 	// slow follower does not need a whole snapshot.
 	TrailingEntries uint64
@@ -209,6 +212,7 @@ func (c *Config) setDefaults() {
 	def(&c.MaxBatchBytes, 1<<20)
 	defU(&c.MaxInflight, 4096)
 	defU(&c.MaxUncommitted, 16384)
+	def(&c.MaxUncommittedBytes, 64<<20)
 	defU(&c.TrailingEntries, 1024)
 }
 
